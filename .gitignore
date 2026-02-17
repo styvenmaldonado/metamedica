@@ -22,7 +22,7 @@ vendor/
 go.work.sum
 
 # Terraform
-.terraform/
+**/.terraform/
 *.tfstate
 *.tfstate.backup
 
