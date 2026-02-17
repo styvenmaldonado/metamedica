@@ -1,0 +1,420 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: 'metamedica-notifications
+
+  Metamedica Notifications Microservice Updated for MarkAllRead, Archive, and Hexagonal
+  Architecture structure.
+
+  '
+Globals:
+  Function:
+    Timeout: 29
+    MemorySize: 128
+    Runtime: provided.al2023
+    Architectures:
+    - x86_64
+    Environment:
+      Variables:
+        TABLE_NAME:
+          Ref: NotificationsTable
+        WEBSOCKET_API_ENDPOINT:
+          Fn::Sub: https://${NotificationWebSocketApi}.execute-api.${AWS::Region}.amazonaws.com/${Stage}
+    Tracing: Active
+Parameters:
+  Stage:
+    Type: String
+    Default: Prod
+Resources:
+  NotificationsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      AttributeDefinitions:
+      - AttributeName: PK
+        AttributeType: S
+      - AttributeName: SK
+        AttributeType: S
+      - AttributeName: GSI1_PK
+        AttributeType: S
+      - AttributeName: GSI1_SK
+        AttributeType: S
+      KeySchema:
+      - AttributeName: PK
+        KeyType: HASH
+      - AttributeName: SK
+        KeyType: RANGE
+      BillingMode: PAY_PER_REQUEST
+      GlobalSecondaryIndexes:
+      - IndexName: GSI1
+        KeySchema:
+        - AttributeName: GSI1_PK
+          KeyType: HASH
+        - AttributeName: GSI1_SK
+          KeyType: RANGE
+        Projection:
+          ProjectionType: ALL
+      StreamSpecification:
+        StreamViewType: NEW_AND_OLD_IMAGES
+  MetamedicaNotificationBus:
+    Type: AWS::Events::EventBus
+    Properties:
+      Name: Metamedica_Notifications
+  WebSocketRule:
+    Type: AWS::Events::Rule
+    Properties:
+      EventBusName:
+        Ref: MetamedicaNotificationBus
+      EventPattern:
+        source:
+        - com.metamedica.notifications
+        detail-type:
+        - NotificationCreated
+        detail:
+          channels:
+          - WEBSOCKET
+      Targets:
+      - Arn:
+          Fn::GetAtt:
+          - NotificationDeliveryQueue
+          - Arn
+        Id: WebSocketQueueTarget
+  NotificationDLQ:
+    Type: AWS::SQS::Queue
+  NotificationDeliveryQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      RedrivePolicy:
+        deadLetterTargetArn:
+          Fn::GetAtt:
+          - NotificationDLQ
+          - Arn
+        maxReceiveCount: 3
+  NotificationDeliveryQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+      - Ref: NotificationDeliveryQueue
+      PolicyDocument:
+        Statement:
+        - Effect: Allow
+          Principal:
+            Service: events.amazonaws.com
+          Action: sqs:SendMessage
+          Resource:
+            Fn::GetAtt:
+            - NotificationDeliveryQueue
+            - Arn
+          Condition:
+            ArnEquals:
+              aws:SourceArn:
+                Fn::GetAtt:
+                - WebSocketRule
+                - Arn
+  NotificationApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      StageName:
+        Ref: Stage
+      TracingEnabled: true
+      Auth:
+        DefaultAuthorizer: LambdaTokenAuthorizer
+        Authorizers:
+          LambdaTokenAuthorizer:
+            FunctionArn:
+              Fn::GetAtt:
+              - AuthorizerFunction
+              - Arn
+            Identity:
+              Header: Authorization
+              ValidationExpression: ^(allow|deny)$
+              ReauthorizeEvery: 0
+  NotificationWebSocketApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name:
+        Fn::Sub: ${AWS::StackName}-WebSocket
+      ProtocolType: WEBSOCKET
+      RouteSelectionExpression: $request.body.action
+  CreateNotificationFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: makefile
+      SamResourceId: CreateNotificationFunction
+    Properties:
+      CodeUri: CreateNotificationFunction
+      Handler: bootstrap
+      Policies:
+      - DynamoDBCrudPolicy:
+          TableName:
+            Ref: NotificationsTable
+      Events:
+        CreateNotification:
+          Type: Api
+          Properties:
+            RestApiId:
+              Ref: NotificationApi
+            Path: /v1/notifications
+            Method: POST
+  ReadNotificationFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: makefile
+      SamResourceId: ReadNotificationFunction
+    Properties:
+      CodeUri: ReadNotificationFunction
+      Handler: bootstrap
+      Policies:
+      - DynamoDBCrudPolicy:
+          TableName:
+            Ref: NotificationsTable
+      Events:
+        ReadNotification:
+          Type: Api
+          Properties:
+            RestApiId:
+              Ref: NotificationApi
+            Path: /v1/notifications/{id}/read
+            Method: PUT
+  GetUnreadCountFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: makefile
+      SamResourceId: GetUnreadCountFunction
+    Properties:
+      CodeUri: GetUnreadCountFunction
+      Handler: bootstrap
+      Policies:
+      - DynamoDBCrudPolicy:
+          TableName:
+            Ref: NotificationsTable
+      Events:
+        GetUnreadCount:
+          Type: Api
+          Properties:
+            RestApiId:
+              Ref: NotificationApi
+            Path: /v1/notifications/unread/count
+            Method: GET
+  ListNotificationsFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: makefile
+      SamResourceId: ListNotificationsFunction
+    Properties:
+      CodeUri: ListNotificationsFunction
+      Handler: bootstrap
+      Policies:
+      - DynamoDBCrudPolicy:
+          TableName:
+            Ref: NotificationsTable
+      Events:
+        ListNotifications:
+          Type: Api
+          Properties:
+            RestApiId:
+              Ref: NotificationApi
+            Path: /v1/notifications
+            Method: GET
+  MarkAllReadFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: makefile
+      SamResourceId: MarkAllReadFunction
+    Properties:
+      CodeUri: MarkAllReadFunction
+      Handler: bootstrap
+      Policies:
+      - DynamoDBCrudPolicy:
+          TableName:
+            Ref: NotificationsTable
+      Events:
+        MarkAllRead:
+          Type: Api
+          Properties:
+            RestApiId:
+              Ref: NotificationApi
+            Path: /v1/notifications/read-all
+            Method: PATCH
+  ArchiveNotificationFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: makefile
+      SamResourceId: ArchiveNotificationFunction
+    Properties:
+      CodeUri: ArchiveNotificationFunction
+      Handler: bootstrap
+      Policies:
+      - DynamoDBCrudPolicy:
+          TableName:
+            Ref: NotificationsTable
+      Events:
+        ArchiveNotification:
+          Type: Api
+          Properties:
+            RestApiId:
+              Ref: NotificationApi
+            Path: /v1/notifications/{id}
+            Method: DELETE
+  WSConnectionFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: makefile
+      SamResourceId: WSConnectionFunction
+    Properties:
+      CodeUri: WSConnectionFunction
+      Handler: bootstrap
+      Policies:
+      - DynamoDBCrudPolicy:
+          TableName:
+            Ref: NotificationsTable
+  StreamDLQ:
+    Type: AWS::SQS::Queue
+  StreamHandlerFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: makefile
+      SamResourceId: StreamHandlerFunction
+    Properties:
+      CodeUri: StreamHandlerFunction
+      Handler: bootstrap
+      Policies:
+      - EventBridgePutEventsPolicy:
+          EventBusName:
+            Ref: MetamedicaNotificationBus
+      Environment:
+        Variables:
+          EVENT_BUS_NAME:
+            Ref: MetamedicaNotificationBus
+      Events:
+        StreamEvent:
+          Type: DynamoDB
+          Properties:
+            Stream:
+              Fn::GetAtt:
+              - NotificationsTable
+              - StreamArn
+            StartingPosition: LATEST
+            BatchSize: 10
+            MaximumRetryAttempts: 3
+            BisectBatchOnFunctionError: true
+            FunctionResponseTypes:
+            - ReportBatchItemFailures
+            DestinationConfig:
+              OnFailure:
+                Destination:
+                  Fn::GetAtt:
+                  - StreamDLQ
+                  - Arn
+  DistributorFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: makefile
+      SamResourceId: DistributorFunction
+    Properties:
+      CodeUri: DistributorFunction
+      Handler: bootstrap
+      Policies:
+      - DynamoDBCrudPolicy:
+          TableName:
+            Ref: NotificationsTable
+      - Statement:
+        - Effect: Allow
+          Action: execute-api:ManageConnections
+          Resource:
+            Fn::Sub: arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${NotificationWebSocketApi}/*
+      Events:
+        SQSEvent:
+          Type: SQS
+          Properties:
+            Queue:
+              Fn::GetAtt:
+              - NotificationDeliveryQueue
+              - Arn
+            BatchSize: 10
+  WSConnectIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId:
+        Ref: NotificationWebSocketApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri:
+        Fn::Sub: arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${WSConnectionFunction.Arn}/invocations
+  WSConnectRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId:
+        Ref: NotificationWebSocketApi
+      RouteKey: $connect
+      AuthorizationType: NONE
+      Target:
+        Fn::Join:
+        - /
+        - - integrations
+          - Ref: WSConnectIntegration
+  WSDisconnectIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId:
+        Ref: NotificationWebSocketApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri:
+        Fn::Sub: arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${WSConnectionFunction.Arn}/invocations
+  WSDisconnectRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId:
+        Ref: NotificationWebSocketApi
+      RouteKey: $disconnect
+      AuthorizationType: NONE
+      Target:
+        Fn::Join:
+        - /
+        - - integrations
+          - Ref: WSDisconnectIntegration
+  WebSocketDeployment:
+    Type: AWS::ApiGatewayV2::Deployment
+    DependsOn:
+    - WSConnectRoute
+    - WSDisconnectRoute
+    Properties:
+      ApiId:
+        Ref: NotificationWebSocketApi
+  WebSocketStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      StageName:
+        Ref: Stage
+      DeploymentId:
+        Ref: WebSocketDeployment
+      ApiId:
+        Ref: NotificationWebSocketApi
+  WSConnectionFunctionPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName:
+        Ref: WSConnectionFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn:
+        Fn::Sub: arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${NotificationWebSocketApi}/*
+  AuthorizerFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: makefile
+      SamResourceId: AuthorizerFunction
+    Properties:
+      CodeUri: AuthorizerFunction
+      Handler: bootstrap
+      Runtime: provided.al2
+      Environment:
+        Variables:
+          VALKEY_ADDR: host.docker.internal:6379
+          VALKEY_PASSWORD: ''
+Outputs:
+  NotificationApiUrl:
+    Description: API Gateway endpoint URL
+    Value:
+      Fn::Sub: https://${NotificationApi}.execute-api.${AWS::Region}.amazonaws.com/${Stage}/v1/notifications
+  WebSocketApiUrl:
+    Description: WebSocket API endpoint URL
+    Value:
+      Fn::Sub: wss://${NotificationWebSocketApi}.execute-api.${AWS::Region}.amazonaws.com/${Stage}

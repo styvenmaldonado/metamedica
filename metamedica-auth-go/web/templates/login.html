@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Iniciar Sesión</title>
+    <link rel="stylesheet" href="/static/css/login.css">
+</head>
+<body>
+    <div class="login-container">
+        <h2>Iniciar Sesión</h2>
+        <p>Accede a tu cuenta de Metamedica</p>
+        
+        {{if .Error}}
+        <div class="error-message">
+            {{.Error}}
+        </div>
+        {{end}}
+
+        <div class="permissions">
+            <p>La aplicación solicita los siguientes permisos:</p>
+            <ul>
+                {{range .ParsedScopes}}
+                <li>{{.}}</li>
+                {{end}}
+            </ul>
+        </div>
+
+        <form action="/login" method="POST" novalidate>
+            <input type="hidden" name="client_id" value="{{.AuthorizationRequest.ClientID}}">
+            <input type="hidden" name="redirect_uri" value="{{.AuthorizationRequest.RedirectURI}}">
+            <input type="hidden" name="response_type" value="{{.AuthorizationRequest.ResponseType}}">
+            <input type="hidden" name="scope" value="{{.AuthorizationRequest.Scope}}">
+            <input type="hidden" name="state" value="{{.AuthorizationRequest.State}}">
+            <input type="hidden" name="code_challenge" value="{{.AuthorizationRequest.CodeChallenge}}">
+            <input type="hidden" name="code_challenge_method" value="{{.AuthorizationRequest.CodeChallengeMethod}}">
+            <input type="hidden" name="launch" value="{{.AuthorizationRequest.Launch}}">
+
+            <div class="form-group">
+                <label for="username">Usuario</label>
+                <input type="email" id="username" name="username" required>
+            </div>
+            <div class="form-group">
+                <label for="password">Contraseña</label>
+                <input type="password" id="password" name="password" required>
+            </div>
+            <div class="form-group">
+                <button type="submit">Iniciar Sesión</button>
+            </div>
+            <div class="form-group" style="text-align: center; margin-top: 1rem;">
+                <a href="/request-password-reset" style="color: #007bff; text-decoration: none; font-size: 0.9rem;">¿Olvidaste tu contraseña?</a>
+            </div>
+        </form>
+    </div>
+</body>
+</html>

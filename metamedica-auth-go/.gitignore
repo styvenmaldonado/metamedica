@@ -1,0 +1,36 @@
+# Local environment variables
+.env
+.env.*
+*.log
+
+# Binaries for programs and plugins
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+bin/
+build/
+metamedica-auth-go
+
+# Test coverage
+*.out
+coverage.out
+
+# OS-specific files
+.DS_Store
+Thumbs.db
+
+# Go dependencies
+vendor/
+
+# Terraform files
+*.tfstate
+*.tfstate.*
+.terraform/
+crash.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+.terraform.lock.hcl\n# Terraform state backups\n*.tfstate.backup

@@ -1,0 +1,65 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  metamedica-lambda-authorizer
+  
+  Lambda Authorizer for Metamedica API, using Redis for token validation.
+
+Globals:
+  Function:
+    Timeout: 5
+    MemorySize: 128
+    Tracing: Active
+    Environment:
+      Variables:
+        VALKEY_ADDR: "valkey-addr-placeholder:6379"
+        VALKEY_PASSWORD: ""
+
+Resources:
+  AuthorizerFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: makefile
+    Properties:
+      CodeUri: .
+      Handler: bootstrap
+      Runtime: provided.al2
+      Architectures:
+        - x86_64
+      Environment:
+        Variables:
+          VALKEY_ADDR: !Ref ValkeyAddr
+          VALKEY_PASSWORD: !Ref ValkeyPassword
+      VpcConfig:
+        SecurityGroupIds:
+          - !Ref VpcSecurityGroupId
+        SubnetIds:
+          - !Ref VpcSubnetId1
+          - !Ref VpcSubnetId2
+
+Parameters:
+  ValkeyAddr:
+    Type: String
+    Description: Address of the Valkey/Redis instance
+    Default: "localhost:6379"
+  ValkeyPassword:
+    Type: String
+    Description: Password for Valkey
+    Default: ""
+  VpcSecurityGroupId:
+    Type: String
+    Description: Security Group ID for the Lambda (must allow outbound to Valkey)
+    Default: "sg-xxxxxxxx"
+  VpcSubnetId1:
+    Type: String
+    Description: Subnet 1 for Lambda
+    Default: "subnet-xxxxxxxx"
+  VpcSubnetId2:
+    Type: String
+    Description: Subnet 2 for Lambda
+    Default: "subnet-yyyyyyyy"
+
+Outputs:
+  AuthorizerFunctionArn:
+    Description: "Implicit IAM Role created for Authorizer function"
+    Value: !GetAtt AuthorizerFunction.Arn

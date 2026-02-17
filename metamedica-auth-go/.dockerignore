@@ -1,0 +1,11 @@
+**/.DS_Store
+.env
+.git/
+.vscode/
+**/__pycache__
+docker-compose.yml
+localstack/
+migrations/
+README.md
+terraform/
+tmp/

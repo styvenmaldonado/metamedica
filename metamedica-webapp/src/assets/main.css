@@ -1,0 +1,51 @@
+@import "tailwindcss";
+
+@theme {
+    --color-background: #e0e5ec;
+    --color-neu-light: #ffffff;
+    --color-neu-dark: #a3b1c6;
+    --color-primary: #4e54c8;
+    --color-secondary: #8f94fb;
+
+    --shadow-neu-out: 9px 9px 16px rgba(163, 177, 198, 0.6), -9px -9px 16px rgba(255, 255, 255, 0.5);
+    --shadow-neu-in: inset 6px 6px 10px 0 rgba(163, 177, 198, 0.7), inset -6px -6px 10px 0 rgba(255, 255, 255, 0.8);
+    --shadow-neu-btn: 6px 6px 10px 0 rgba(163, 177, 198, 0.7), -6px -6px 10px 0 rgba(255, 255, 255, 0.8);
+    --shadow-neu-in-hover: inset 2px 2px 5px 0 rgba(163, 177, 198, 0.7), inset -2px -2px 5px 0 rgba(255, 255, 255, 0.8);
+
+    --radius-xl: 1rem;
+    --radius-2xl: 1.5rem;
+    --radius-3xl: 2rem;
+
+    --color-action-primary: #00008A;
+    --color-action-primary-hover: #00006b;
+}
+
+/* Global Neumorphism Base */
+body {
+    background-color: var(--color-background);
+    color: #4a5568;
+    font-family: 'Inter', sans-serif;
+}
+
+/* Custom Utilities classes */
+@layer components {
+    .neu-card {
+        @apply bg-background rounded-2xl shadow-neu-out p-6;
+    }
+
+    .neu-input {
+        @apply bg-background rounded-xl shadow-neu-in p-3 outline-none border-none text-gray-700 placeholder-gray-400 focus:ring-2 focus:ring-primary/50 transition-all;
+    }
+
+    .neu-btn {
+        @apply bg-background rounded-xl shadow-neu-out px-6 py-2 font-semibold text-primary active:shadow-neu-in transition-all transform active:scale-95 cursor-pointer;
+    }
+
+    .neu-btn-primary {
+        @apply bg-primary text-white shadow-lg shadow-primary/40 hover:opacity-90 active:scale-95 transition-all rounded-xl px-6 py-2 cursor-pointer;
+    }
+
+    .btn-action-primary {
+        @apply bg-action-primary text-white shadow-lg shadow-action-primary/30 hover:bg-action-primary-hover hover:shadow-action-primary/50 hover:-translate-y-0.5 transition-all duration-200 rounded-xl px-8 py-2.5 font-bold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed;
+    }
+}

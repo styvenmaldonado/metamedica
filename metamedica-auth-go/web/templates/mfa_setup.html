@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="es">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Configurar MFA</title>
+    <link rel="stylesheet" href="/static/css/login.css">
+</head>
+
+<body>
+    <div class="login-container" style="max-width: 500px;"> <!-- Width slightly larger for QR -->
+        <h2>Configurar Autenticación MFA</h2>
+        <p>Tu organización requiere que configures la autenticación de dos pasos.</p>
+
+        {{if .Error}}
+        <div class="error-message">
+            {{.Error}}
+        </div>
+        {{end}}
+
+        <div class="mfa-setup-step">
+            <h3>1. Escanea el código QR</h3>
+            <div style="text-align: center; margin: 20px 0;">
+                <img src="{{.QRCodeSafeURL}}" alt="QR Code" style="width: 200px; height: 200px;">
+            </div>
+            <p style="font-size: 0.9em; color: #666;">
+                O ingresa esta clave manualmente: <br>
+                <strong style="font-family: monospace; font-size: 1.2em;">{{.MFAData.SecretKey}}</strong>
+            </p>
+        </div>
+
+        <div class="mfa-setup-step">
+            <h3>2. Ingresa el código generado</h3>
+            <form action="/login/mfa/enroll" method="POST" novalidate>
+                <!-- Preserve OAuth2 Context -->
+                <input type="hidden" name="client_id" value="{{.AuthorizationRequest.ClientID}}">
+                <input type="hidden" name="redirect_uri" value="{{.AuthorizationRequest.RedirectURI}}">
+                <input type="hidden" name="response_type" value="{{.AuthorizationRequest.ResponseType}}">
+                <input type="hidden" name="scope" value="{{.AuthorizationRequest.Scope}}">
+                <input type="hidden" name="state" value="{{.AuthorizationRequest.State}}">
+                <input type="hidden" name="code_challenge" value="{{.AuthorizationRequest.CodeChallenge}}">
+                <input type="hidden" name="code_challenge_method" value="{{.AuthorizationRequest.CodeChallengeMethod}}">
+                <input type="hidden" name="launch" value="{{.AuthorizationRequest.Launch}}">
+
+                <!-- Helper to know factor type -->
+                <input type="hidden" name="mfa_type" value="{{.MFAData.Type}}">
+
+                <div class="form-group">
+                    <input type="text" id="otp" name="verification_code" pattern="[0-9]*" inputmode="numeric"
+                        maxlength="6" autocomplete="one-time-code" required placeholder="000000"
+                        style="text-align: center; letter-spacing: 0.5em; font-size: 1.5em;">
+                </div>
+                <div class="form-group">
+                    <button type="submit">Activar y Continuar</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</body>
+
+</html>

@@ -1,0 +1,1788 @@
+openapi: 3.0.3
+info:
+  title: Metamedica Auth Service
+  description: |
+    Authentication and Authorization service for Metamedica
+    
+    ## Event Driven Architecture
+    
+    This service implements an **Event-Driven Architecture (EDA)** using the **Outbox Pattern** and **AWS EventBridge**.
+    
+    ### Key Concepts
+    - **Outbox Pattern**: Domain events are transactionally stored in an `outbox` table within DynamoDB before being reliably published to EventBridge. This ensures data consistency and at-least-once delivery.
+    - **Callbacks**: API endpoints trigger asynchronous events that other services can subscribe to.
+    
+    ### Event Structure (EventBridge Envelope)
+    All events are published via AWS EventBridge and wrapped in a standard envelope.
+    Consumers will receive a JSON payload with the following structure:
+    
+    ```json
+    {
+      "version": "0",
+      "id": "6a7e8feb-b491-4cf7-a9f1-bf3703467718",
+      "detail-type": "UserRegisteredEvent",
+      "source": "com.metamedica.auth",
+      "account": "123456789012",
+      "time": "2023-12-31T12:00:00Z",
+      "region": "us-east-1",
+      "resources": [],
+      "detail": {
+        // The domain specific event payload (e.g. UserRegisteredEvent)
+        "id": "...",
+        "email": "..."
+      }
+    }
+    ```
+
+    **Key Envelope Fields:**
+    - `source`: Always `com.metamedica.auth`.
+    - `detail-type`: The specific event type (e.g., `UserRegisteredEvent`, `ClientCreated`).
+    - `detail`: The event payload schema documented below.
+
+    ### Domain Event Catalog
+    **User Events**
+    - `UserRegisteredEvent`: Emitted when a new user registers.
+    - `UserPasswordSetupCompletedEvent`: Emitted when a user sets their password via magic link.
+    - `UserStatusChangedEvent`: Emitted when a user is enabled/disabled.
+    - `UserABACReferenceUpdatedEvent`: Emitted when ABAC reference is updated.
+    - `UserMFADeregisteredEvent`: Emitted when MFA factor is removed.
+    - `UserRoleAddedEvent`: Emitted when a role is assigned to a user.
+    - `UserRoleRemovedEvent`: Emitted when a role is removed from a user.
+    - `UserAddedToGroupEvent`: Emitted when a user is added to a group.
+    - `UserRemovedFromGroupEvent`: Emitted when a user is removed from a group.
+    - `PasswordResetRequestedEvent`: Emitted when a password reset is requested.
+    - `UserPasswordChangedEvent`: Emitted when a password is changed.
+    - `UserMFAEnrolledEvent`: Emitted when a user enrolls in MFA.
+    - `user.session.authorized`: Emitted on successful login.
+
+    **Role Events**
+    - `RoleCreated`: Emitted when a new role is defined.
+    - `RoleUpdated`: Emitted when permissions or metadata change.
+    - `RoleDeleted`: Emitted when a role is removed.
+
+    **Client Events**
+    - `ClientCreated`: Emitted when a new client application is registered.
+    - `ClientUpdated`: Emitted when client config is modified.
+    - `ClientSecretChanged`: Emitted when client secret is rotated.
+    - `ClientStatusChanged`: Emitted when client is enabled/disabled.
+    - `ClientDeleted`: Emitted when a client is removed.
+
+    **Group Events**
+    - `GroupCreated`: Emitted when a user group is created.
+    - `GroupUpdated`: Emitted when group details change.
+    - `GroupDeleted`: Emitted when a group is removed.
+
+    **Tenant Events**
+    - `TenantProvisioned`: Emitted when a new tenant is onboarded.
+    - `TenantPolicyUpdated`: Emitted when security policies change.
+    - `TenantStatusChanged`: Emitted when a tenant is activated/deactivated.
+    - `TenantDeleted`: Emitted when a tenant is removed.
+    
+    **Audit Events**
+    - `audit.log.created`: Emitted for every auditable action.
+  version: 1.0.0
+servers:
+  - url: http://localhost:8080
+paths:
+  /v1/users:
+    post:
+      summary: Create a new user
+      description: Register a new user in the system. Triggers an asynchronous event for user creation. Requires `user:create` permission.
+      tags:
+        - Users
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateUserRequest'
+      responses:
+        '201':
+          description: User created successfully. Returns the created user's detail.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+  /v1/users/{id}:
+    get:
+      summary: Get user by ID
+      description: Retrieve detailed information about a specific user by their unique ID. Requires `user:read` permission.
+      tags:
+        - Users
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The unique identifier (UUID) of the user to retrieve.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: User found and details returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+  /v1/users/me:
+    get:
+      summary: Get current authenticated user
+      description: Retrieve details of the currently authenticated user based on the session token.
+      tags:
+        - Users
+      responses:
+        '200':
+          description: Current user details returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+  /v1/users/{id}/status:
+    put:
+      summary: Change User Status
+      description: Enable or disable a user account. Requires `user:status:update` permission.
+      tags:
+        - Users
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The unique identifier (UUID) of the user.
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChangeUserStatusRequest'
+      responses:
+        '200':
+          description: User status updated successfully.
+        '204':
+          description: User status updated successfully (alternative success code).
+  /v1/users/{id}/abac-ref:
+    put:
+      summary: Update User ABAC Reference
+      description: Update the attribute-based access control (ABAC) reference for a user.
+      tags:
+        - Users
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The unique identifier (UUID) of the user.
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateUserABACReferenceRequest'
+      responses:
+        '200':
+          description: ABAC reference updated successfully.
+  /v1/password/reset/request:
+    post:
+      summary: Request Password Reset
+      description: Initiate a password reset process for a user. Sends a reset token/code via email.
+      tags:
+        - Users
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RequestPasswordResetRequest'
+      responses:
+        '200':
+          description: Password reset request accepted and processing.
+  /v1/password/reset/complete:
+    post:
+      summary: Complete Password Reset
+      description: Complete the password reset process using the provided token/OTP and new password.
+      tags:
+        - Users
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CompletePasswordResetRequest'
+      responses:
+        '200':
+          description: Password successfully reset.
+  /v1/password/setup:
+    post:
+      summary: Setup Password (Magic Link)
+      description: Set the initial password using the magic link token received via email.
+      tags:
+        - Users
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SetupPasswordRequest'
+      responses:
+        '204':
+          description: Password set successfully.
+  /v1/users/{id}/mfa/initiate-enrollment:
+    post:
+      summary: Initiate MFA Enrollment
+      description: Start the enrollment process for a new Multi-Factor Authentication (MFA) method. Returns a secret and QR code URL.
+      tags:
+        - Users
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The unique identifier (UUID) of the user.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: MFA enrollment initiated. Returns secret and QR code.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InitiateMFAEnrollmentResponse'
+  /v1/users/{id}/mfa/complete-enrollment:
+    post:
+      summary: Complete MFA Enrollment
+      description: Verify and finalize the MFA enrollment using a code generated by the device.
+      tags:
+        - Users
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CompleteMFAEnrollmentRequest'
+      responses:
+        '200':
+          description: MFA Enrollment completed
+  /v1/users/{id}/mfa/factors/{type}:
+    delete:
+      summary: Deregister MFA Factor
+      tags:
+        - Users
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: type
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: MFA Factor deregistered
+  /v1/users/{id}/roles:
+    post:
+      summary: Add role to user
+      tags:
+        - Users
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RoleAssignmentRequest'
+      responses:
+        '200':
+          description: Role assigned
+  /v1/users/{id}/roles/{roleId}:
+    delete:
+      summary: Remove role from user
+      tags:
+        - Users
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: roleId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Role removed
+  /v1/users/{id}/groups:
+    post:
+      summary: Add user to group
+      tags:
+        - Users
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GroupAssignmentRequest'
+      responses:
+        '200':
+          description: User added to group
+  /v1/users/{id}/groups/{groupId}:
+    delete:
+      summary: Remove user from group
+      tags:
+        - Users
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: groupId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: User removed from group
+  /v1/tenants:
+    post:
+      summary: Provision Tenant
+      tags:
+        - Tenants
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateTenantRequest'
+      responses:
+        '200':
+          description: Tenant provisioned
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TenantResponse'
+  /v1/tenants/{id}:
+    get:
+      summary: Get Tenant
+      tags:
+        - Tenants
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Tenant details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TenantResponse'
+    delete:
+      summary: Delete Tenant
+      tags:
+        - Tenants
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Tenant deleted
+  /v1/tenants/{id}/policy:
+    patch:
+      summary: Update Tenant Policy
+      description: Update security policies (e.g., MFA enforcement, token TTL) for a specific Tenant.
+      tags:
+        - Tenants
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The unique identifier (UUID) of the tenant.
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateTenantPolicyRequest'
+      responses:
+        '200':
+          description: policies updated successfully.
+  /v1/tenants/{id}/status:
+    put:
+      summary: Change Tenant Status
+      description: Activate or deactivate a Tenant.
+      tags:
+        - Tenants
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The unique identifier (UUID) of the tenant.
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChangeTenantStatusRequest'
+      responses:
+        '200':
+          description: Tenant status updated successfully.
+  /v1/clients:
+    post:
+      summary: Create Client
+      description: Register a new OAuth2/OIDC Client application (SPA or M2M).
+      tags:
+        - Clients
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateClientRequest'
+      responses:
+        '201':
+          description: Client application created successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClientResponse'
+  /v1/clients/{id}:
+    get:
+      summary: Get Client
+      description: Retrieve details of a specific Client application by ID.
+      tags:
+        - Clients
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The unique identifier (UUID) of the client.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Client details returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClientResponse'
+    put:
+      summary: Update Client
+      description: Update configuration for a Client application (e.g., callback URLs, allowed origins).
+      tags:
+        - Clients
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The unique identifier (UUID) of the client.
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateClientRequest'
+      responses:
+        '200':
+          description: Client updated successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClientResponse'
+    delete:
+      summary: Delete Client
+      description: Remove a Client application from the system.
+      tags:
+        - Clients
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The unique identifier (UUID) of the client to delete.
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Client application deleted.
+  /v1/tenants/{tenantId}/clients:
+    get:
+      summary: Get Clients by Tenant
+      description: List all Client applications registered under a specific Tenant.
+      tags:
+        - Clients
+      parameters:
+        - name: tenantId
+          in: path
+          required: true
+          description: The unique identifier (UUID) of the tenant.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: List of client applications.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ClientResponse'
+  /v1/tenants/{tenantID}/groups:
+    post:
+      summary: Create Group
+      description: Create a new user group within a specific Tenant.
+      tags:
+        - Groups
+      parameters:
+        - name: tenantID
+          in: path
+          required: true
+          description: The unique identifier (UUID) of the tenant.
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateGroupReq'
+      responses:
+        '201':
+          description: Group created successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GroupRes'
+    get:
+      summary: List Groups
+      description: List all user groups belonging to a specific Tenant.
+      tags:
+        - Groups
+      parameters:
+        - name: tenantID
+          in: path
+          required: true
+          description: The unique identifier (UUID) of the tenant.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: List of groups returned.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/GroupRes'
+  /v1/tenants/{tenantID}/groups/{groupID}:
+    get:
+      summary: Get Group
+      description: Retrieve details of a specific group by ID.
+      tags:
+        - Groups
+      parameters:
+        - name: tenantID
+          in: path
+          required: true
+          description: The unique identifier (UUID) of the tenant.
+          schema:
+            type: string
+        - name: groupID
+          in: path
+          required: true
+          description: The unique identifier (UUID) of the group.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Group details returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GroupRes'
+    put:
+      summary: Update Group
+      description: Update attributes of a specific group (e.g., name, description).
+      tags:
+        - Groups
+      parameters:
+        - name: tenantID
+          in: path
+          required: true
+          description: The unique identifier (UUID) of the tenant.
+          schema:
+            type: string
+        - name: groupID
+          in: path
+          required: true
+          description: The unique identifier (UUID) of the group.
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateGroupReq'
+      responses:
+        '200':
+          description: Group updated successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GroupRes'
+    delete:
+      summary: Delete Group
+      description: Remove a group from the tenant.
+      tags:
+        - Groups
+      parameters:
+        - name: tenantID
+          in: path
+          required: true
+          description: The unique identifier (UUID) of the tenant.
+          schema:
+            type: string
+        - name: groupID
+          in: path
+          required: true
+          description: The unique identifier (UUID) of the group to delete.
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Group deleted successfully.
+  /v1/roles:
+    post:
+      summary: Create Role
+      description: Create a new Role with a set of permissions.
+      tags:
+        - Roles
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateRoleRequest'
+      responses:
+        '201':
+          description: Role created successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoleResponse'
+  /v1/roles/{id}:
+    get:
+      summary: Get Role
+      description: Retrieve details of a specific Role by ID.
+      tags:
+        - Roles
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The unique identifier (UUID) of the role.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Role details returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoleResponse'
+    patch:
+      summary: Update Role Metadata
+      description: Update basic metadata of a Role (e.g., name, description).
+      tags:
+        - Roles
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The unique identifier (UUID) of the role.
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateRoleMetadataRequest'
+      responses:
+        '200':
+          description: Role metadata updated successfully.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoleResponse'
+    delete:
+      summary: Delete Role
+      description: Delete a Role from the system.
+      tags:
+        - Roles
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The unique identifier (UUID) of the role.
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Role deleted successfully.
+  /v1/roles/{id}/permissions:
+    put:
+      summary: Update Role Permissions
+      description: Update the list of permissions assigned to a Role.
+      tags:
+        - Roles
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The unique identifier (UUID) of the role.
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateRolePermissionsRequest'
+      responses:
+        '200':
+          description: Role permissions updated.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoleResponse'
+  /setup-password:
+    get:
+      summary: Setup Password Page
+      description: Renders the HTML page for setting up the password via magic link.
+      tags:
+        - Auth
+      parameters:
+        - name: token
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: email
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: HTML Page returned
+          content:
+            text/html:
+              schema:
+                type: string
+    post:
+      summary: Setup Password Submission
+      description: Processes the password setup form submission.
+      tags:
+        - Auth
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                token:
+                  type: string
+                email:
+                  type: string
+                password:
+                  type: string
+              required:
+                - token
+                - email
+                - password
+      responses:
+        '200':
+          description: Password set successfully (HTML Page)
+          content:
+            text/html:
+              schema:
+                type: string
+  /authorize:
+    get:
+      summary: OAuth 2.0 Authorization Endpoint
+      description: The authorization endpoint is used to interact with the resource owner and obtain an authorization grant.
+      tags:
+        - Auth
+      parameters:
+        - name: response_type
+          in: query
+          required: true
+          description: Response Type (e.g. 'code').
+          schema:
+            type: string
+            enum: [code]
+        - name: client_id
+          in: query
+          required: true
+          description: The Client ID.
+          schema:
+            type: string
+        - name: redirect_uri
+          in: query
+          required: true
+          description: The URI to redirect to after authorization.
+          schema:
+            type: string
+        - name: scope
+          in: query
+          description: The scope of the access request.
+          schema:
+            type: string
+        - name: state
+          in: query
+          description: Opaque value used to maintain state between the request and the callback.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Login form or redirect based on session state.
+  /v1/token:
+    post:
+      summary: OAuth 2.0 Token Endpoint
+      description: The token endpoint is used by the client to obtain an access token by presenting its authorization grant or refresh token.
+      tags:
+        - Auth
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                grant_type:
+                  type: string
+                  description: The type of grant (e.g. 'authorization_code', 'refresh_token', 'client_credentials').
+                  enum: [authorization_code, refresh_token, client_credentials]
+                code:
+                  type: string
+                  description: The authorization code received from the authorization endpoint.
+                redirect_uri:
+                  type: string
+                  description: The redirect URI used in the authorization request.
+                client_id:
+                  type: string
+                  description: The Client ID.
+                code_verifier:
+                  type: string
+                  description: The PKCE code verifier.
+      responses:
+        '200':
+          description: OAuth2 Token Response.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenResponse'
+      callbacks:
+        onSessionAuthorized:
+          '{$request.body.redirect_uri}':
+            post:
+              summary: Session Authorized Event
+              description: >
+                This callback is triggered (via EventBridge) when a token is successfully issued.
+                Subscribers receive this event asynchronously.
+              requestBody:
+                required: true
+                content:
+                  application/json:
+                    schema:
+                      $ref: '#/components/schemas/SessionAuthorizedEvent'
+              responses:
+                '200':
+                  description: Event processed successfully (webhook acknowledgement)
+  /v1/introspect:
+    post:
+      summary: OAuth 2.0 Introspection Endpoint
+      description: Determine the active state of an OAuth 2.0 access token.
+      tags:
+        - Auth
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                token:
+                  type: string
+                  description: The token to introspect.
+                token_type_hint:
+                  type: string
+                  description: A hint about the type of the token submitted for introspection.
+      responses:
+        '200':
+          description: Introspection response.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IntrospectionResponse'
+  /v1/revoke:
+    post:
+      summary: Revoke access token
+      description: Revoke a previously issued access token or refresh token.
+      tags:
+        - Auth
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                token:
+                  type: string
+                  description: The token to revoke.
+                token_type_hint:
+                  type: string
+                  description: A hint about the type of the token submitted for revocation.
+      responses:
+        '200':
+          description: Token revoked successfully.
+  /api/v1/auth/login:
+    get:
+      summary: Start BFF Login Flow
+      description: Initiate the login flow for Backend-For-Frontend (BFF) clients.
+      tags:
+        - Auth
+      responses:
+        '200':
+          description: Login flow initiated.
+  /api/v1/auth/logout:
+    get:
+      summary: Logout
+      description: Terminate the current user session and logout.
+      tags:
+        - Auth
+      responses:
+        '200':
+          description: Logged out successfully.
+  /v1/audit-logs:
+    get:
+      summary: Retrieve Audit Logs
+      description: Search and retrieve audit logs with filtering and pagination options. Requires `audit:read` permission.
+      tags:
+        - Audit Logs
+      parameters:
+        - name: tenantId
+          in: query
+          description: Filter logs by Tenant ID.
+          schema:
+            type: string
+            format: uuid
+        - name: userId
+          in: query
+          description: Filter logs by Actor (User) ID.
+          schema:
+            type: string
+            format: uuid
+        - name: targetId
+          in: query
+          description: Filter logs by Target Resource ID.
+          schema:
+            type: string
+            format: uuid
+        - name: action
+          in: query
+          description: Filter logs by specific action type.
+          schema:
+            $ref: '#/components/schemas/AuditAction'
+        - name: startDate
+          in: query
+          description: Filter logs occurring after this date (RFC3339).
+          schema:
+            type: string
+            format: date-time
+        - name: endDate
+          in: query
+          description: Filter logs occurring before this date (RFC3339).
+          schema:
+            type: string
+            format: date-time
+        - name: page
+          in: query
+          description: Page number for pagination (default 1).
+          schema:
+            type: integer
+            default: 1
+        - name: pageSize
+          in: query
+          description: Number of items per page (default 20).
+          schema:
+            type: integer
+            default: 20
+      responses:
+        '200':
+          description: List of audit logs matching the criteria.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/AuditLogResponse'
+  /.well-known/smart-configuration:
+    get:
+      summary: SMART on FHIR Configuration
+      description: Retrieve the SMART on FHIR configuration (capability statement) for this server.
+      tags:
+        - SMART on FHIR
+      responses:
+        '200':
+          description: SMART on FHIR Configuration JSON.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SmartConfigurationResponse'
+components:
+  schemas:
+    CreateUserRequest:
+      type: object
+      properties:
+        email:
+          type: string
+          format: email
+        tenant_id:
+          type: string
+        last_name:
+          type: string
+        first_name:
+          type: string
+    MFAFactor:
+      type: object
+      properties:
+        type:
+          type: string
+        is_verified:
+          type: boolean
+    UserResponse:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        is_email_verified:
+          type: boolean
+        is_enabled:
+          type: boolean
+        status:
+          type: string
+        is_super_admin:
+          type: boolean
+        fhir_user_reference:
+          type: string
+        primary_org_unit_reference:
+          type: string
+        role_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        mfa_factors:
+          type: array
+          items:
+            $ref: '#/components/schemas/MFAFactor'
+        last_login_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    TokenResponse:
+      type: object
+      properties:
+        access_token:
+          type: string
+        token_type:
+          type: string
+          example: Bearer
+        expires_in:
+          type: integer
+    ChangeUserStatusRequest:
+      type: object
+      properties:
+        is_enabled:
+          type: boolean
+    UpdateUserABACReferenceRequest:
+      type: object
+      properties:
+        reference:
+          type: string
+    RequestPasswordResetRequest:
+      type: object
+      required:
+        - email
+      properties:
+        email:
+          type: string
+          format: email
+    SetupPasswordRequest:
+      type: object
+      required:
+        - email
+        - token
+        - new_password
+      properties:
+        email:
+          type: string
+          format: email
+        token:
+          type: string
+        new_password:
+          type: string
+    CompletePasswordResetRequest:
+      type: object
+      required:
+        - email
+        - token
+        - new_password
+      properties:
+        email:
+          type: string
+          format: email
+        token:
+          type: string
+        new_password:
+          type: string
+    InitiateMFAEnrollmentResponse:
+      type: object
+      properties:
+        type:
+          type: string
+        secret_key:
+          type: string
+        qr_code_image_url:
+          type: string
+        otp_provisioning_uri:
+          type: string
+    CompleteMFAEnrollmentRequest:
+      type: object
+      properties:
+        type:
+          type: string
+        verification_code:
+          type: string
+    RoleAssignmentRequest:
+      type: object
+      properties:
+        role_id:
+          type: string
+          format: uuid
+    GroupAssignmentRequest:
+      type: object
+      properties:
+        group_id:
+          type: string
+          format: uuid
+    CreateTenantSecurityConfig:
+      type: object
+      properties:
+        token_ttl_seconds:
+          type: integer
+        mfa_enforcement_status:
+          type: string
+          enum: [OFF, OPTIONAL, REQUIRED]
+        password_complexity_regex:
+          type: string
+    CreateTenantFHIRConfig:
+      type: object
+      properties:
+        fhir_base_url:
+          type: string
+    CreateTenantRequest:
+      type: object
+      properties:
+        name:
+          type: string
+        is_active:
+          type: boolean
+        security_config:
+          $ref: '#/components/schemas/CreateTenantSecurityConfig'
+        fhir_config:
+          $ref: '#/components/schemas/CreateTenantFHIRConfig'
+    TenantSecurityConfig:
+      type: object
+      properties:
+        token_ttl_seconds:
+          type: integer
+        mfa_enforcement_status:
+          type: string
+          enum: [OFF, OPTIONAL, REQUIRED]
+        password_complexity_regex:
+          type: string
+    TenantFHIRConfig:
+      type: object
+      properties:
+        fhir_base_url:
+          type: string
+    TenantResponse:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        doc_type:
+          type: string
+        name:
+          type: string
+        is_active:
+          type: boolean
+        security_config:
+          $ref: '#/components/schemas/TenantSecurityConfig'
+        fhir_config:
+          $ref: '#/components/schemas/TenantFHIRConfig'
+        client_ids_registered:
+          type: array
+          items:
+            type: string
+            format: uuid
+        updated_at:
+          type: string
+          format: date-time
+    UpdateTenantPolicyRequest:
+      type: object
+      properties:
+        name:
+          type: string
+        fhir_base_url:
+          type: string
+        token_ttl_seconds:
+          type: integer
+        password_complexity_regex:
+          type: string
+        mfa_enforcement_status:
+          type: string
+          enum: [OFF, OPTIONAL, REQUIRED]
+    ChangeTenantStatusRequest:
+      type: object
+      properties:
+        is_active:
+          type: boolean
+    CreateClientRequest:
+      type: object
+      properties:
+        name:
+          type: string
+        tenantId:
+          type: string
+          format: uuid
+        type:
+          type: string
+          enum: [spa, m2m]
+        allowedCallbackUrls:
+          type: array
+          items:
+            type: string
+        trusted:
+          type: boolean
+    UpdateClientRequest:
+      type: object
+      properties:
+        name:
+          type: string
+        allowedCallbackUrls:
+          type: array
+          items:
+            type: string
+        allowedOrigins:
+          type: array
+          items:
+            type: string
+        isActive:
+          type: boolean
+        trusted:
+          type: boolean
+        newClientSecret:
+          type: string
+    ClientResponse:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        tenantId:
+          type: string
+          format: uuid
+        type:
+          type: string
+          enum: [spa, m2m]
+        clientId:
+          type: string
+        clientSecret:
+          type: string
+        allowedCallbackUrls:
+          type: array
+          items:
+            type: string
+        allowedOrigins:
+          type: array
+          items:
+            type: string
+        trusted:
+          type: boolean
+    CreateGroupReq:
+      type: object
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+    UpdateGroupReq:
+      type: object
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+    GroupRes:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        description:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    CreateRoleRequest:
+      type: object
+      properties:
+        tenantId:
+          type: string
+          format: uuid
+        name:
+          type: string
+        description:
+          type: string
+        permissions:
+          type: array
+          items:
+            type: string
+    UpdateRoleMetadataRequest:
+      type: object
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+    UpdateRolePermissionsRequest:
+      type: object
+      properties:
+        permissions:
+          type: array
+          items:
+            type: string
+    RoleResponse:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        name:
+          type: string
+        description:
+          type: string
+        permissions:
+          type: array
+          items:
+            type: string
+        createdAt:
+          type: string
+        updatedAt:
+          type: string
+          format: date-time
+    AuditAction:
+      type: string
+      enum:
+        - USER_LOGIN_SUCCESS
+        - USER_LOGIN_FAILURE
+        - USER_CREATED
+        - USER_STATUS_CHANGED
+        - USER_ABAC_REFERENCE_UPDATED
+        - USER_MFA_ENROLLED
+        - USER_MFA_DEREGISTERED
+        - USER_DELETED
+        - USER_PASSWORD_CHANGED
+        - USER_MFA_CHALLENGE
+        - USER_EMAIL_CHANGED
+        - USER_PERSONAL_INFO_UPDATED
+        - TOKEN_ISSUED
+        - TOKEN_REFRESHED
+        - TOKEN_INTROSPECTION
+        - TOKEN_REVOKED
+        - TENANT_CREATED
+        - TENANT_POLICY_UPDATED
+        - TENANT_MFA_POLICY_UPDATED
+        - TENANT_STATUS_CHANGED
+        - TENANT_DELETED
+        - CLIENT_CREATED
+        - CLIENT_UPDATED
+        - CLIENT_DELETED
+        - CLIENT_SECRET_CHANGED
+        - CLIENT_STATUS_CHANGED
+        - CONSENT_GRANTED
+        - ROLE_ASSIGNED_TO_USER
+        - ROLE_REMOVED_FROM_USER
+        - GROUP_ASSIGNED_TO_USER
+        - GROUP_REMOVED_FROM_USER
+      description: Type of action performed in the system.
+    AuditLogResponse:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Unique identifier of the log entry.
+        timestamp:
+          type: string
+          format: date-time
+          description: Time when the action occurred.
+        tenantId:
+          type: string
+          format: uuid
+          description: ID of the tenant where the action occurred.
+        actorId:
+          type: string
+          description: ID of the entity that performed the action (User ID or Client ID).
+        actorType:
+          type: string
+          description: Type of actor (e.g., USER, SYSTEM).
+        action:
+          $ref: '#/components/schemas/AuditAction'
+        targetId:
+          type: string
+          description: ID of the resource being acted upon.
+        targetType:
+          type: string
+          description: Type of resource being acted upon.
+        sourceIp:
+          type: string
+          description: IP address of the requester.
+        details:
+          type: object
+          description: Additional context or changed fields (sensitive data excluded).
+    SmartConfigurationResponse:
+      type: object
+      properties:
+        authorization_endpoint:
+          type: string
+          description: URL to the authorization endpoint.
+        token_endpoint:
+          type: string
+          description: URL to the token endpoint.
+        introspection_endpoint:
+          type: string
+          description: URL to the introspection endpoint.
+        revocation_endpoint:
+          type: string
+          description: URL to the revocation endpoint.
+        scopes_supported:
+          type: array
+          items:
+            type: string
+          description: List of supported OAuth2 scopes.
+        response_types_supported:
+          type: array
+          items:
+            type: string
+          description: List of supported OAuth2 response types.
+        capabilities:
+          type: array
+          items:
+            type: string
+          description: List of SMART capabilities.
+        code_challenge_methods_supported:
+          type: array
+          items:
+            type: string
+          description: List of supported PKCE code challenge methods.
+    IntrospectionResponse:
+      type: object
+      properties:
+        active:
+          type: boolean
+          description: Boolean indicator of whether or not the presented token is currently active.
+        scope:
+          type: string
+          description: A JSON string containing a space-separated list of scopes associated with the token.
+        client_id:
+          type: string
+          format: uuid
+          description: Client identifier for the token.
+        username:
+          type: string
+          format: uuid
+          description: User identifier for the token.
+        exp:
+          type: integer
+          format: int64
+          description: Integer timestamp, measured in the number of seconds since January 1 1970 UTC, indicating when the token expires.
+    SessionAuthorizedEvent:
+      type: object
+      properties:
+        event_id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+        client_id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        issued_at:
+          type: string
+          format: date-time
+        remote_ip:
+          type: string
+        user_agent:
+          type: string
+    # --- EventBridge Envelope ---
+    EventBridgeEnvelope:
+      type: object
+      description: Standard AWS EventBridge event structure.
+      properties:
+        version: { type: string, example: "0" }
+        id: { type: string, format: uuid, description: "Unique event ID" }
+        detail-type: { type: string, description: "Identifies the event type (e.g. UserRegisteredEvent)" }
+        source: { type: string, example: "com.metamedica.auth", description: "The service producing the event" }
+        account: { type: string, example: "123456789012" }
+        time: { type: string, format: date-time, description: "When the event occurred" }
+        region: { type: string, example: "us-east-1" }
+        resources: { type: array, items: { type: string } }
+        detail: 
+          type: object
+          description: "The domain event payload (varies by detail-type)"
+
+    # --- Domain Events ---
+    UserRegisteredEvent:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        first_name: { type: string }
+        last_name: { type: string }
+        email: { type: string, format: email }
+        is_email_verified: { type: boolean }
+        is_enabled: { type: boolean }
+        is_super_admin: { type: boolean }
+        status: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        role_ids: { type: array, items: { type: string, format: uuid } }
+        group_ids: { type: array, items: { type: string, format: uuid } }
+    UserStatusChangedEvent:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        is_enabled: { type: boolean }
+        updated_at: { type: string, format: date-time }
+        # Full user object is published, so we include subset for brevity or full if needed.
+        # Based on code, full user is published. The above list mirrors a subset, 
+        # but to be accurate to "full payload", we should likely replicate UserRegisteredEvent structure
+        # or use a shared definition if possible. For clarity here we repeat common fields.
+    PasswordResetRequestedEvent:
+      type: object
+      properties:
+        user_id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        otp_code: { type: string, description: "Sensitive OTP for context (internal use)" }
+    UserPasswordSetupCompletedEvent:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        updated_at: { type: string, format: date-time }
+    UserPasswordChangedEvent:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        updated_at: { type: string, format: date-time }
+    UserMFAEnrolledEvent:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        mfa_factors:
+          type: array
+          items:
+            type: object
+            properties:
+              type: { type: string }
+              is_verified: { type: boolean }
+    UserMFADeregisteredEvent:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        mfa_factors:
+          type: array
+          items:
+            type: object
+            properties:
+              type: { type: string }
+              is_verified: { type: boolean }
+    UserABACReferenceUpdatedEvent:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        primary_org_unit_reference: { type: string }
+    UserRoleAddedEvent:
+      type: object
+      properties:
+        user_id: { type: string, format: uuid }
+        role_id: { type: string, format: uuid }
+    UserRoleRemovedEvent:
+      type: object
+      properties:
+        user_id: { type: string, format: uuid }
+        role_id: { type: string, format: uuid }
+    UserAddedToGroupEvent:
+      type: object
+      properties:
+        user_id: { type: string, format: uuid }
+        group_id: { type: string, format: uuid }
+    UserRemovedFromGroupEvent:
+      type: object
+      properties:
+        user_id: { type: string, format: uuid }
+        group_id: { type: string, format: uuid }
+    RoleCreatedEvent:
+      type: object
+      properties:
+        ID: { type: string, format: uuid }
+        TenantID: { type: string, format: uuid }
+        Name: { type: string }
+        Description: { type: string }
+        Permissions: { type: array, items: { type: string } }
+        CreatedAt: { type: string, format: date-time }
+        UpdatedAt: { type: string, format: date-time }
+    RoleUpdatedEvent:
+      type: object
+      properties:
+         ID: { type: string, format: uuid }
+         Name: { type: string }
+         Permissions: { type: array, items: { type: string } }
+         UpdatedAt: { type: string, format: date-time }
+    RoleDeletedEvent:
+       type: object
+       properties:
+         id: { type: string, format: uuid }
+    ClientCreatedEvent:
+      type: object
+      properties:
+        ID: { type: string, format: uuid }
+        Name: { type: string }
+        ClientID: { type: string }
+        TenantID: { type: string, format: uuid }
+        Type: { type: string, enum: ["spa", "m2m"] }
+        IsActive: { type: boolean }
+        AllowedCallbackURLs: { type: array, items: { type: string } }
+    ClientUpdatedEvent:
+      type: object
+      properties:
+         ID: { type: string, format: uuid }
+         Name: { type: string }
+         IsActive: { type: boolean }
+         AllowedCallbackURLs: { type: array, items: { type: string } }
+    ClientStatusChangedEvent:
+       type: object
+       properties:
+         ID: { type: string, format: uuid }
+         Name: { type: string }
+         IsActive: { type: boolean }
+    ClientSecretChangedEvent:
+       type: object
+       properties:
+         ID: { type: string, format: uuid }
+         Name: { type: string }
+    ClientDeletedEvent:
+       type: object
+       properties:
+         id: { type: string, format: uuid }
+    GroupCreatedEvent:
+       type: object
+       properties:
+         ID: { type: string, format: uuid }
+         TenantID: { type: string, format: uuid }
+         Name: { type: string }
+         Description: { type: string }
+         CreatedAt: { type: string, format: date-time }
+    GroupUpdatedEvent:
+       type: object
+       properties:
+         ID: { type: string, format: uuid }
+         Name: { type: string }
+         Description: { type: string }
+         UpdatedAt: { type: string, format: date-time }
+    GroupDeletedEvent:
+       type: object
+       properties:
+         tenantId: { type: string, format: uuid }
+         groupId: { type: string, format: uuid }
+    TenantProvisionedEvent:
+      type: object
+      properties:
+        tenantId: { type: string, format: uuid }
+        name: { type: string }
+    TenantPolicyUpdatedEvent:
+      type: object
+      properties:
+        tenantId: { type: string, format: uuid }
+        updatedFields: { type: object }
+        mfaStatus: { type: string }
+    TenantStatusChangedEvent:
+      type: object
+      properties:
+        tenantId: { type: string, format: uuid }
+        isActive: { type: boolean }
+        action: { type: string }
+    TenantDeletedEvent:
+      type: object
+      properties:
+        tenantId: { type: string, format: uuid }

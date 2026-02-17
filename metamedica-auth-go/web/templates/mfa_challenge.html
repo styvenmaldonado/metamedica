@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Verificación de Dos Pasos</title>
+    <link rel="stylesheet" href="/static/css/login.css">
+</head>
+<body>
+    <div class="login-container">
+        <h2>Verificación de Dos Pasos</h2>
+        <p>Ingresa el código de 6 dígitos de tu aplicación autenticadora.</p>
+        
+        {{if .Error}}
+        <div class="error-message">
+            {{.Error}}
+        </div>
+        {{end}}
+
+        <form action="/login/mfa" method="POST" novalidate>
+            <!-- Preserve OAuth2 Context -->
+            <input type="hidden" name="client_id" value="{{.AuthorizationRequest.ClientID}}">
+            <input type="hidden" name="redirect_uri" value="{{.AuthorizationRequest.RedirectURI}}">
+            <input type="hidden" name="response_type" value="{{.AuthorizationRequest.ResponseType}}">
+            <input type="hidden" name="scope" value="{{.AuthorizationRequest.Scope}}">
+            <input type="hidden" name="state" value="{{.AuthorizationRequest.State}}">
+            <input type="hidden" name="code_challenge" value="{{.AuthorizationRequest.CodeChallenge}}">
+            <input type="hidden" name="code_challenge_method" value="{{.AuthorizationRequest.CodeChallengeMethod}}">
+            <input type="hidden" name="launch" value="{{.AuthorizationRequest.Launch}}">
+
+            <div class="form-group">
+                <label for="otp">Código de Verificación</label>
+                <input type="text" id="otp" name="otp" pattern="[0-9]*" inputmode="numeric" maxlength="6" autocomplete="one-time-code" required placeholder="000000" style="text-align: center; letter-spacing: 0.5em; font-size: 1.5em;">
+            </div>
+            <div class="form-group">
+                <button type="submit">Verificar</button>
+            </div>
+            <div class="form-footer">
+                <a href="/login?client_id={{.AuthorizationRequest.ClientID}}&redirect_uri={{.AuthorizationRequest.RedirectURI}}...">Volver al inicio de sesión</a>
+            </div>
+        </form>
+    </div>
+</body>
+</html>

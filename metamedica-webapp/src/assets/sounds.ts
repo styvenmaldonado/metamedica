@@ -1,0 +1,1 @@
+export const notificationSound = 'data:audio/wav;base64,UklGRl9vT1BXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YU'; // Shortened placeholder for brevity, will use a real short beep in actual implementation

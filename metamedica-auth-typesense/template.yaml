@@ -1,0 +1,142 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  metamedica-auth-typesense
+  
+  Integration service for indexing Auth events into Typesense.
+
+Globals:
+  Function:
+    Timeout: 30
+    MemorySize: 128
+    Runtime: provided.al2023
+    Architectures:
+      - x86_64
+    Environment:
+      Variables:
+        TYPESENSE_HOST: !Ref TypesenseHost
+        TYPESENSE_API_KEY: !Ref TypesenseApiKey
+
+Parameters:
+  TypesenseHost:
+    Type: String
+    Description: Host URL for Typesense (e.g., http://typesense:8108 or https://cloud.typesense.org)
+    Default: "http://host.docker.internal:8108"
+  TypesenseApiKey:
+    Type: String
+    Description: API Key for Typesense
+    Default: "xyz"
+
+Resources:
+  # --------------------------------------------------------------------------
+  # SQS Queue for buffering events
+  # --------------------------------------------------------------------------
+  AuthEventsQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${AWS::StackName}-auth-events-queue"
+      VisibilityTimeout: 60
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt AuthEventsDLQ.Arn
+        maxReceiveCount: 3
+
+  AuthEventsDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${AWS::StackName}-auth-events-dlq"
+
+  AuthEventsQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref AuthEventsQueue
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action: sqs:SendMessage
+            Resource: !GetAtt AuthEventsQueue.Arn
+            Condition:
+              ArnEquals:
+                aws:SourceArn: !GetAtt AuthEventsRule.Arn
+
+  # --------------------------------------------------------------------------
+  # EventBridge Rule
+  # --------------------------------------------------------------------------
+  AuthEventsRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: "Rule to capture Auth service events for indexing"
+      EventBusName: metamedica-events
+      EventPattern:
+        source:
+          - "com.metamedica.auth"
+        detail-type:
+          - "UserRegisteredEvent"
+          - "UserUpdated"
+          - "UserPasswordChangedEvent"
+          - "UserMFAEnrolledEvent"
+          - "UserMFADeregisteredEvent"
+          - "UserRoleAddedEvent"
+          - "UserRoleRemovedEvent"
+          - "UserAddedToGroupEvent"
+          - "UserRemovedFromGroupEvent"
+          - "user.session.authorized"
+          - "TenantProvisioned"
+          - "TenantPolicyUpdated"
+          - "TenantStatusChanged"
+          - "TenantDeleted"
+          - "RoleCreated"
+          - "RoleUpdated"
+          - "RoleDeleted"
+          - "GroupCreated"
+          - "GroupUpdated"
+          - "GroupDeleted"
+          - "ClientCreated"
+          - "ClientUpdated"
+          - "ClientStatusChanged"
+          - "ClientDeleted"
+      Targets:
+        - Arn: !GetAtt AuthEventsQueue.Arn
+          Id: "SendToTypesenseQueue"
+
+  # --------------------------------------------------------------------------
+  # Lambda Functions
+  # --------------------------------------------------------------------------
+  IndexerFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: makefile
+    Properties:
+      CodeUri: .
+      Handler: bootstrap
+      Policies:
+        - SQSPollerPolicy:
+            QueueName: !GetAtt AuthEventsQueue.QueueName
+      Events:
+        SQSEvent:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt AuthEventsQueue.Arn
+            BatchSize: 10
+
+  SearchFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: makefile
+    Properties:
+      CodeUri: .
+      Handler: bootstrap
+      Events:
+        UnifiedSearchApi:
+          Type: Api
+          Properties:
+            Path: /search
+            Method: POST
+
+Outputs:
+  SearchApiEndpoint:
+    Description: "Unity Search API Endpoint"
+    Value: !Sub "https://${ServerlessRestApi}.execute-api.${AWS::Region}.amazonaws.com/Prod/search"

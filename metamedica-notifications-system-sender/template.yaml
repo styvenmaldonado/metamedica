@@ -1,0 +1,93 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  metamedica-notifications-system-sender
+  
+  Sample SAM Template for metamedica-notifications-system-sender
+
+# More info about Globals: https://github.com/awslabs/serverless-application-model/blob/master/docs/globals.rst
+Globals:
+  Function:
+    Timeout: 5
+    MemorySize: 128
+
+Resources:
+  SystemNotificationsDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: metamedica-system-notifications-dlq
+
+  SystemNotificationsQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: metamedica-system-notifications-queue
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt SystemNotificationsDLQ.Arn
+        maxReceiveCount: 3
+
+  SystemNotificationSenderFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: go1.x
+    Properties:
+      CodeUri: .
+      Handler: bootstrap
+      Runtime: provided.al2023
+      Architectures:
+        - x86_64
+      Events:
+        SQSTrigger:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt SystemNotificationsQueue.Arn
+            BatchSize: 10
+      Environment:
+        Variables:
+          SQS_QUEUE_URL: !Ref SystemNotificationsQueue
+          SES_SENDER_EMAIL: "no-reply@metamedica.io" # Configurable
+
+  SystemNotificationsRule:
+    Type: AWS::Events::Rule
+    Properties:
+      EventBusName: metamedica-events
+      Description: "Captura eventos de seguridad y sistema para notificaciones"
+      EventPattern:
+        source:
+          - "com.metamedica.auth"
+        detail-type:
+          - "PasswordResetRequestedEvent"
+          - "UserPasswordChangedEvent"
+          - "UserRegisteredEvent"
+      State: "ENABLED"
+      Targets:
+        - Arn: !GetAtt SystemNotificationsQueue.Arn
+          Id: "SystemNotificationsQueueTarget"
+
+  # Permiso para que EventBridge escriba en SQS
+  SystemNotificationsQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref SystemNotificationsQueue
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action: sqs:SendMessage
+            Resource: !GetAtt SystemNotificationsQueue.Arn
+            Condition:
+              ArnEquals:
+                aws:SourceArn: !GetAtt SystemNotificationsRule.Arn
+
+Outputs:
+  SystemNotificationSenderFunction:
+    Description: "Lambda Function ARN"
+    Value: !GetAtt SystemNotificationSenderFunction.Arn
+  SystemNotificationsQueueUrl:
+    Description: "SQS Queue URL"
+    Value: !Ref SystemNotificationsQueue
+  SystemNotificationsQueueArn:
+    Description: "SQS Queue ARN"
+    Value: !GetAtt SystemNotificationsQueue.Arn
